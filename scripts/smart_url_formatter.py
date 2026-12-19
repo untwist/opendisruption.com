@@ -11,12 +11,14 @@ Usage:
 """
 
 import argparse
+import json
 import re
-import requests
-from pathlib import Path
-from typing import List, Optional, Dict
-from urllib.parse import urlparse
 import time
+from pathlib import Path
+from typing import Any, List, Optional
+from urllib.parse import urlparse
+
+import requests
 from bs4 import BeautifulSoup
 
 # Import the original formatting functions
@@ -25,9 +27,11 @@ from format_urls import (
     DOMAIN_FALLBACKS,
     extract_urls_from_text,
     extract_urls_from_section,
-    get_domain,
     format_urls_to_markdown,
+    get_domain,
+    parse_url_path_to_title,
 )
+from twitter_scraper import format_username, generate_twitter_title
 
 # Enhanced curated patterns for better titles
 ENHANCED_CURATED_PATTERNS = {
@@ -159,11 +163,33 @@ AVOID_DOMAINS = {
     "youtube.com",
     "youtu.be",
     "linkedin.com",
+    "lnkd.in",
     "facebook.com",
     "instagram.com",
     "tiktok.com",
     "reddit.com",
 }
+
+SHORT_LINK_TITLES = {
+    "lnkd.in": "LinkedIn Post",
+    "t.co": "X Post",
+    "bit.ly": "Short Link",
+    "tinyurl.com": "Short Link",
+}
+
+REQUEST_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.5",
+    "Accept-Encoding": "gzip, deflate, br",
+    "Connection": "keep-alive",
+}
+
+_LATIN1_DEFAULTS = {"iso-8859-1", "latin-1", "latin1"}
+_OPAQUE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,16}$")
 
 
 def should_extract_metadata(url: str) -> bool:
@@ -187,6 +213,10 @@ def should_extract_metadata(url: str) -> bool:
 
     # Extract from AI/tech domains
     if domain.endswith(".ai") or "research" in domain or "lab" in domain:
+        return True
+
+    # GitHub Pages project sites usually have a real <title>
+    if domain.endswith(".github.io"):
         return True
 
     # Extract from major AI company domains (even if not in safe list)
@@ -215,6 +245,108 @@ def should_extract_metadata(url: str) -> bool:
     return False
 
 
+def _host_without_www(domain: str) -> str:
+    return domain[4:] if domain.startswith("www.") else domain
+
+
+def _is_youtube_url(url: str, domain: str | None = None) -> bool:
+    host = _host_without_www(domain or get_domain(url))
+    return host == "youtu.be" or host == "youtube.com" or host.endswith(".youtube.com")
+
+
+def _short_link_title(domain: str) -> Optional[str]:
+    host = _host_without_www(domain)
+    return SHORT_LINK_TITLES.get(host)
+
+
+def _github_pages_fallback_title(url: str, domain: str) -> Optional[str]:
+    host = _host_without_www(domain)
+    if not host.endswith(".github.io"):
+        return None
+    path_title = parse_url_path_to_title(url, domain)
+    if path_title:
+        return f"GitHub Pages: {path_title}"
+    project = host[: -len(".github.io")]
+    pretty = project.replace("-", " ").replace("_", " ").strip()
+    if pretty:
+        return f"GitHub Pages: {pretty.title()}"
+    return "GitHub Pages"
+
+
+def _path_looks_opaque(url: str) -> bool:
+    """True when the last path segment looks like a share/video ID, not a slug."""
+    path = urlparse(url).path.strip("/")
+    if not path:
+        return False
+    last = path.split("/")[-1]
+    if "-" in last and last.count("-") >= 2:
+        return False
+    if last.islower() or last.isupper():
+        return False
+    return bool(_OPAQUE_ID_RE.fullmatch(last) and any(ch.isupper() for ch in last) and any(ch.islower() for ch in last))
+
+
+def _clean_scraped_title(title: str) -> str:
+    """Normalize scraped titles without rewriting hyphens inside words."""
+    title = re.sub(
+        r"\s+[-|]\s+(Home|Welcome|Official).*$",
+        "",
+        title,
+        flags=re.IGNORECASE,
+    )
+    title = re.sub(
+        r"\s+[-|]\s+.*\.(com|org|edu|ai).*$", "", title, flags=re.IGNORECASE
+    )
+    title = re.sub(r"\s+[-|]\s+", " — ", title)
+    return re.sub(r"\s+", " ", title).strip()
+
+
+def _decode_response_html(response: Any, max_size: int = 16384) -> str:
+    """Decode HTML as UTF-8 unless the server declared a charset."""
+    raw = b""
+    for chunk in response.iter_content(chunk_size=2048, decode_unicode=False):
+        if isinstance(chunk, str):
+            raw += chunk.encode(response.encoding or "utf-8", errors="replace")
+        else:
+            raw += chunk
+        if len(raw) >= max_size:
+            break
+
+    content_type = ""
+    headers = getattr(response, "headers", None) or {}
+    if hasattr(headers, "get"):
+        content_type = str(headers.get("Content-Type") or headers.get("content-type") or "")
+
+    encoding = "utf-8"
+    declared = (getattr(response, "encoding", None) or "").strip()
+    if "charset=" in content_type.lower() and declared:
+        encoding = declared
+    elif declared and declared.lower() not in _LATIN1_DEFAULTS:
+        encoding = declared
+
+    try:
+        return raw.decode(encoding, errors="replace")
+    except LookupError:
+        return raw.decode("utf-8", errors="replace")
+
+
+def fetch_youtube_oembed_title(url: str, timeout: int = 5) -> Optional[str]:
+    """Return the public YouTube video title via oEmbed, or None on failure."""
+    try:
+        response = requests.get(
+            "https://www.youtube.com/oembed",
+            params={"url": url, "format": "json"},
+            timeout=timeout,
+            headers=REQUEST_HEADERS,
+        )
+        if response.status_code != 200:
+            return None
+        title = str(response.json().get("title") or "").strip()
+        return title or None
+    except Exception:
+        return None
+
+
 def extract_title_from_url(url: str, timeout: int = 5) -> Optional[str]:
     """
     Extract page title from a URL with enhanced metadata extraction.
@@ -222,14 +354,6 @@ def extract_title_from_url(url: str, timeout: int = 5) -> Optional[str]:
     Uses a lightweight approach with minimal data transfer.
     """
     try:
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.5",
-            "Accept-Encoding": "gzip, deflate, br",
-            "Connection": "keep-alive",
-        }
-
         # Adjust timeout based on domain type (longer for company blogs)
         domain = get_domain(url)
         if any(company in domain for company in ["openai.com", "anthropic.com", "google.com", "deepmind.google"]):
@@ -240,7 +364,13 @@ def extract_title_from_url(url: str, timeout: int = 5) -> Optional[str]:
         response = None
         for attempt in range(max_retries):
             try:
-                response = requests.get(url, timeout=timeout, headers=headers, stream=True, allow_redirects=True)
+                response = requests.get(
+                    url,
+                    timeout=timeout,
+                    headers=REQUEST_HEADERS,
+                    stream=True,
+                    allow_redirects=True,
+                )
                 if response.status_code == 200:
                     break
             except requests.exceptions.Timeout:
@@ -254,13 +384,7 @@ def extract_title_from_url(url: str, timeout: int = 5) -> Optional[str]:
         if not response or response.status_code != 200:
             return None
 
-        # Read more content for better extraction (up to 16KB)
-        content = ""
-        max_size = 16384  # 16KB for better metadata extraction
-        for chunk in response.iter_content(chunk_size=2048, decode_unicode=True):
-            content += chunk
-            if len(content) > max_size:
-                break
+        content = _decode_response_html(response)
 
         # Parse HTML to extract title
         soup = BeautifulSoup(content, "html.parser")
@@ -282,7 +406,6 @@ def extract_title_from_url(url: str, timeout: int = 5) -> Optional[str]:
             scripts = soup.find_all("script", type="application/ld+json")
             for script in scripts:
                 try:
-                    import json
                     data = json.loads(script.string)
                     if isinstance(data, dict):
                         # Look for title in various fields
@@ -292,7 +415,7 @@ def extract_title_from_url(url: str, timeout: int = 5) -> Optional[str]:
                                 break
                         if title:
                             break
-                except:
+                except Exception:
                     continue
         
         # Strategy 4: Fall back to regular title tag
@@ -304,21 +427,7 @@ def extract_title_from_url(url: str, timeout: int = 5) -> Optional[str]:
         if not title:
             return None
 
-        # Clean up common title patterns
-        # Remove site name suffixes (e.g., "Title | OpenAI")
-        title = re.sub(
-            r"\s*[-|]\s*(Home|Welcome|Official).*$",
-            "",
-            title,
-            flags=re.IGNORECASE,
-        )
-        # Remove domain suffixes (e.g., "Title - example.com")
-        title = re.sub(
-            r"\s*[-|]\s*.*\.(com|org|edu|ai).*$", "", title, flags=re.IGNORECASE
-        )
-        # Remove common separators and clean up
-        title = re.sub(r"\s*[-|]\s*", " — ", title)
-        title = re.sub(r"\s+", " ", title).strip()
+        title = _clean_scraped_title(title)
 
         # If title is too generic (just site name), try meta description
         domain_clean = domain.replace("www.", "").replace(".com", "").replace(".org", "").replace(".edu", "").replace(".ai", "")
@@ -351,12 +460,8 @@ def generate_smart_title_for_url(url: str, enable_twitter_scraping: bool = True)
     
     # Handle Twitter/X URLs with scraping
     if "twitter.com" in url or "x.com" in url:
-        try:
-            from twitter_scraper import generate_twitter_title
-            return generate_twitter_title(url, enable_scraping=enable_twitter_scraping)
-        except ImportError:
-            pass  # Fall through to original method
-    
+        return generate_twitter_title(url, enable_scraping=enable_twitter_scraping)
+
     # First, check enhanced curated patterns
     for pattern, title in ENHANCED_CURATED_PATTERNS.items():
         if pattern in url:
@@ -366,6 +471,17 @@ def generate_smart_title_for_url(url: str, enable_twitter_scraping: bool = True)
     for pattern, title in CURATED_PATTERNS.items():
         if pattern in url:
             return title
+
+    # YouTube / short links before path parsing so opaque IDs are never title-cased
+    if _is_youtube_url(url, domain):
+        oembed_title = fetch_youtube_oembed_title(url)
+        if oembed_title:
+            return oembed_title
+        return "YouTube Video"
+
+    short_title = _short_link_title(domain)
+    if short_title:
+        return short_title
 
     # If this URL would benefit from metadata extraction, try it
     if should_extract_metadata(url):
@@ -378,44 +494,35 @@ def generate_smart_title_for_url(url: str, enable_twitter_scraping: bool = True)
         else:
             print(f"⚠️  Metadata extraction failed, using fallback")
 
-    # Try URL path parsing before final fallback
-    try:
-        try:
-            from format_urls import parse_url_path_to_title
-        except ImportError:
-            # Try importing from scripts directory
-            import sys
-            from pathlib import Path
-            scripts_dir = Path(__file__).parent
-            if str(scripts_dir) not in sys.path:
-                sys.path.insert(0, str(scripts_dir))
-            from format_urls import parse_url_path_to_title
+    github_pages_title = _github_pages_fallback_title(url, domain)
+    if github_pages_title:
+        return github_pages_title
+
+    # Path parsing only for readable slugs, never opaque share IDs
+    if not _path_looks_opaque(url):
         path_title = parse_url_path_to_title(url, domain)
         if path_title:
-            # Combine with domain context
             domain_fallback = None
             for domain_key, fallback_title in DOMAIN_FALLBACKS.items():
                 if domain_key in domain:
                     domain_fallback = fallback_title
                     break
-            
+
             if domain_fallback:
                 return f"{domain_fallback}: {path_title}"
-            else:
-                clean_domain = (
-                    domain.replace("www.", "")
-                    .replace(".com", "")
-                    .replace(".org", "")
-                    .replace(".edu", "")
-                    .replace(".ai", "")
-                    .title()
-                )
-                if clean_domain:
-                    return f"{clean_domain}: {path_title}"
-                else:
-                    return path_title
-    except ImportError:
-        pass  # Continue to fallback
+            clean_domain = (
+                domain.replace("www.", "")
+                .replace(".com", "")
+                .replace(".org", "")
+                .replace(".edu", "")
+                .replace(".ai", "")
+            )
+            if "." in clean_domain:
+                clean_domain = clean_domain.split(".")[0]
+            clean_domain = clean_domain.replace("-", " ").title()
+            if clean_domain:
+                return f"{clean_domain}: {path_title}"
+            return path_title
 
     # Fall back to original method
     return generate_title_for_url_original(url)
@@ -430,12 +537,7 @@ def generate_title_for_url_original(url: str) -> str:
         match = re.search(r"/([^/]+)/status/", url)
         if match:
             username = match.group(1)
-            try:
-                from twitter_scraper import format_username
-                return format_username(username)
-            except ImportError:
-                # Fallback: just use @username format
-                return f"@{username}"
+            return format_username(username)
         return "Twitter Thread"
 
     # Handle arXiv URLs
@@ -455,11 +557,8 @@ def generate_title_for_url_original(url: str) -> str:
         return "GitHub Repository"
 
     # Handle YouTube URLs
-    if "youtube.com" in url or "youtu.be" in url:
-        video_id_match = re.search(r"(?:v=|/)([a-zA-Z0-9_-]{11})", url)
-        if video_id_match:
-            return "YouTube: AI Video Content"
-        return "YouTube: AI Video Content"
+    if _is_youtube_url(url, domain):
+        return "YouTube Video"
 
     # Check curated patterns first
     for pattern, title in CURATED_PATTERNS.items():
