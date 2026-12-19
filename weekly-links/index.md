@@ -10,6 +10,7 @@ Welcome to the **Open Disruption Link Archive**, a weekly collection of curated 
 ## 🗓️ Archive
 
 
+- [December 19, 2026](./2026-12-19-links.md)
 - [December 10, 2026](./2026-12-10-links.md)
 - [December 03, 2026](./2026-12-03-links.md)
 - [November 19, 2026](./2026-11-19-links.md)
