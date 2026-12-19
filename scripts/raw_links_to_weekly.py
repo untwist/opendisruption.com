@@ -22,6 +22,13 @@ WEEKLY_DIR = Path("weekly-links")
 TEMPLATE_FILE = WEEKLY_DIR / "template.md"
 DATE_FMT_FILE = "%Y-%m-%d"
 DATE_FMT_DISPLAY = "%B %d, %Y"
+ALSO_SENTINEL = "<<ALSO>>"
+SHOW_SECTION_HEADER = "## Links from Office Hours"
+ALSO_SECTION_HEADER = "## Also this week"
+SHOW_SECTION_BLURB = (
+    "*Presented in the order they were discussed during the episode*"
+)
+ALSO_SECTION_BLURB = "*In the pile, not covered live*"
 
 DEFAULT_TEMPLATE = """#  Open Disruption — Weekly AI News Links
 **Date:** {DISPLAY_DATE}  
@@ -29,7 +36,7 @@ DEFAULT_TEMPLATE = """#  Open Disruption — Weekly AI News Links
 
 Welcome to this week's curated list of the most important stories, research papers, threads, and tools in AI.
 
-> Watch the full episode on YouTube: <a href="https://www.youtube.com/@toddbrous" target="_blank" rel="noopener noreferrer">YouTube Link Here</a>
+> Watch on YouTube: <a href="https://www.youtube.com/@toddbrous" target="_blank" rel="noopener noreferrer">Open Disruption channel</a>
 
 ---
 
@@ -74,6 +81,25 @@ def parse_args():
     return parser.parse_args()
 
 
+def split_raw_on_also(content: str) -> tuple[str, str | None]:
+    """Split RAW_LINKS on <<ALSO>>. Returns (show_content, also_content_or_None)."""
+    lines = content.splitlines()
+    show_lines: list[str] = []
+    also_lines: list[str] = []
+    in_also = False
+    for line in lines:
+        if line.strip() == ALSO_SENTINEL:
+            in_also = True
+            continue
+        if in_also:
+            also_lines.append(line)
+        else:
+            show_lines.append(line)
+    if not in_also:
+        return content, None
+    return "\n".join(show_lines) + "\n", "\n".join(also_lines) + "\n"
+
+
 def extract_urls_only(content: str) -> list[str]:
     """Parse RAW_LINKS and return URLs only (no search terms)."""
     items, search_topics = parse_raw_links_with_categories(content)
@@ -83,14 +109,33 @@ def extract_urls_only(content: str) -> list[str]:
     return urls
 
 
-def build_links_section(urls: list[str]) -> str:
-    """Build the Links from Office Hours section with raw URLs."""
-    header = """## Links from Office Hours
-*Presented in the order they were discussed during the episode*
+def extract_show_and_also_urls(content: str) -> tuple[list[str], list[str]]:
+    """Return (show_urls, also_urls). also_urls is empty when no <<ALSO>> sentinel."""
+    show_content, also_content = split_raw_on_also(content)
+    show_urls = extract_urls_only(show_content)
+    also_urls = extract_urls_only(also_content) if also_content is not None else []
+    return show_urls, also_urls
+
+
+def _bullets(urls: list[str]) -> str:
+    return "\n".join("- " + url for url in urls)
+
+
+def build_links_section(urls: list[str], also_urls: list[str] | None = None) -> str:
+    """Build the Links from Office Hours section, plus Also this week when present."""
+    header = f"""{SHOW_SECTION_HEADER}
+{SHOW_SECTION_BLURB}
 
 """
-    bullets = "\n".join("- " + url for url in urls)
-    return header + bullets
+    body = header + _bullets(urls)
+    if also_urls:
+        body += f"""
+
+{ALSO_SECTION_HEADER}
+{ALSO_SECTION_BLURB}
+
+{_bullets(also_urls)}"""
+    return body
 
 
 def load_template() -> str:
@@ -100,33 +145,45 @@ def load_template() -> str:
     return DEFAULT_TEMPLATE
 
 
-def replace_links_section(content: str, urls: list[str]) -> str:
-    """Replace the Links from Office Hours section with our URLs."""
-    new_section = build_links_section(urls)
+def _is_links_start(line: str) -> bool:
+    stripped = line.strip()
+    return (
+        stripped.startswith(SHOW_SECTION_HEADER)
+        or stripped.startswith("## AI Industry News")
+        or "## 📰" in stripped
+    )
+
+
+def replace_links_section(
+    content: str, urls: list[str], also_urls: list[str] | None = None
+) -> str:
+    """Replace the Links from Office Hours section (and Also this week, if any)."""
+    new_section = build_links_section(urls, also_urls=also_urls)
 
     lines = content.split("\n")
     new_lines = []
-    skip_until_next_section = False
+    skip_until_archive = False
     replaced = False
 
     for line in lines:
-        if (
-            line.strip().startswith("## Links from Office Hours")
-            or line.strip().startswith("## AI Industry News")
-            or "## 📰" in line
-        ):
-            skip_until_next_section = True
+        if _is_links_start(line):
+            skip_until_archive = True
             replaced = True
             new_lines.append(new_section)
             continue
-        if skip_until_next_section:
+        if skip_until_archive:
             stripped = line.strip()
-            if (
-                stripped.startswith("## ")
-                and "Links" not in stripped
-                and "AI Industry" not in stripped
+            # Skip through Links and Also this week until Archive (or next non-links H2).
+            if stripped.startswith("## Archive"):
+                skip_until_archive = False
+                new_lines.append(line)
+            elif stripped.startswith("## ") and not (
+                stripped.startswith(SHOW_SECTION_HEADER)
+                or stripped.startswith(ALSO_SECTION_HEADER)
+                or stripped.startswith("## AI Industry News")
+                or "## 📰" in stripped
             ):
-                skip_until_next_section = False
+                skip_until_archive = False
                 new_lines.append(line)
             continue
         new_lines.append(line)
@@ -163,9 +220,9 @@ def main():
             return 1
 
     content = args.input.read_text(encoding="utf-8")
-    urls = extract_urls_only(content)
+    show_urls, also_urls = extract_show_and_also_urls(content)
 
-    if not urls:
+    if not show_urls and not also_urls:
         print("No URLs found in RAW_LINKS.")
         return 1
 
@@ -174,14 +231,14 @@ def main():
 
     if out_file.exists():
         existing = out_file.read_text(encoding="utf-8")
-        result = replace_links_section(existing, urls)
+        result = replace_links_section(existing, show_urls, also_urls=also_urls or None)
     else:
         WEEKLY_DIR.mkdir(parents=True, exist_ok=True)
         tpl = load_template()
         tpl = tpl.replace("[Month Day, Year]", display_date).replace(
             "{DISPLAY_DATE}", display_date
         )
-        result = replace_links_section(tpl, urls)
+        result = replace_links_section(tpl, show_urls, also_urls=also_urls or None)
 
     if args.dry_run:
         print(f"\n--- {out_file} (preview) ---\n")
@@ -189,7 +246,14 @@ def main():
         return 0
 
     out_file.write_text(result, encoding="utf-8")
-    print(f"Created/updated: {out_file} ({len(urls)} URLs)")
+    total = len(show_urls) + len(also_urls)
+    if also_urls:
+        print(
+            f"Created/updated: {out_file} "
+            f"({len(show_urls)} show + {len(also_urls)} also = {total} URLs)"
+        )
+    else:
+        print(f"Created/updated: {out_file} ({total} URLs)")
     print("Next: python scripts/hybrid_workflow.py --input", str(out_file))
     return 0
 

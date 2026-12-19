@@ -114,23 +114,53 @@ def extract_urls_from_text(text: str) -> List[str]:
 
 
 def extract_urls_from_section(content: str) -> List[str]:
-    """Extract URLs only from the 'Links from Office Hours' section."""
+    """Extract URLs from Links from Office Hours and Also this week, in order."""
+    show_urls, also_urls = extract_show_and_also_urls_from_weekly(content)
+    return show_urls + also_urls
+
+
+_HREF_RE = re.compile(r"""href=["'](https?://[^"']+)["']""", re.I)
+
+
+def extract_urls_from_weekly_line(line: str) -> List[str]:
+    """Prefer href targets so URLs inside link titles are not treated as items."""
+    hrefs = _HREF_RE.findall(line)
+    if hrefs:
+        return hrefs
+    return extract_urls_from_text(line)
+
+
+def extract_show_and_also_urls_from_weekly(
+    content: str,
+) -> tuple[List[str], List[str]]:
+    """
+    Extract URLs from the weekly page's show and also sections.
+
+    Returns (show_urls, also_urls). also_urls is empty when there is no
+    '## Also this week' heading. Both lists preserve document order.
+    """
     lines = content.split("\n")
-    urls = []
-    in_links_section = False
+    show_urls: List[str] = []
+    also_urls: List[str] = []
+    mode: str | None = None  # "show" | "also"
 
     for line in lines:
         if line.startswith("## Links from Office Hours"):
-            in_links_section = True
+            mode = "show"
             continue
-        elif line.startswith("## Archive") and in_links_section:
+        if line.startswith("## Also this week"):
+            mode = "also"
+            continue
+        if line.startswith("## Archive"):
             break
-        elif in_links_section:
-            # Extract URLs from this line
-            line_urls = extract_urls_from_text(line)
-            urls.extend(line_urls)
+        if line.startswith("## ") and mode is not None:
+            break
+        if mode == "show":
+            show_urls.extend(extract_urls_from_weekly_line(line))
+        elif mode == "also":
+            also_urls.extend(extract_urls_from_weekly_line(line))
 
-    return urls
+    return show_urls, also_urls
 
 
 def get_domain(url: str) -> str:

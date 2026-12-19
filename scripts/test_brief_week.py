@@ -314,6 +314,9 @@ def test_render_and_parse_rundown_round_trips_speaker_fields():
     kinds = [r.kind for r in records]
     assert kinds[0] == "section"
     assert records[0].section == "HEADLINES"
+    assert "HEADLINES" in records[0].script
+    assert records[-1].kind == "thankyou"
+    assert records[-1].id == "thank-you"
     assert records[1].kind == "link"
     assert records[1].id == "x-111"
     assert records[1].url == "https://x.com/openai/status/111?s=20"
@@ -330,6 +333,43 @@ def test_render_and_parse_rundown_round_trips_speaker_fields():
         r for r in records if r.kind == "section" and r.section == "GRAPHICS"
     )
     assert graphics_cue is not None
+
+
+def test_parse_rundown_ignores_also_divider():
+    markdown = (
+        "# Open Disruption — News Hour Rundown\n"
+        "**Date:** 2026-12-19\n\n"
+        "## [section] HEADLINES {#section-headlines}\n\n"
+        "We're moving into HEADLINES.\n\n"
+        "## [link] item-1\n"
+        "status: ok\n"
+        "https://example.com/show\n\n"
+        "**Show item**\n\n"
+        "Show script.\n\n"
+        "## [also] Also this week {#also-this-week}\n\n"
+        "*In the pile, not covered live*\n\n"
+        "## [section] HEADLINES {#section-headlines}\n\n"
+        "We're moving into HEADLINES.\n\n"
+        "## [link] item-2\n"
+        "status: ok\n"
+        "https://example.com/also\n\n"
+        "**Also item**\n\n"
+        "Also script.\n\n"
+        "## [thankyou] Thank You {#thank-you}\n\n"
+        "Thanks.\n"
+    )
+    records = parse_rundown(markdown)
+    assert [r.kind for r in records] == [
+        "section",
+        "link",
+        "section",
+        "link",
+        "thankyou",
+    ]
+    assert [r.url for r in records if r.kind == "link"] == [
+        "https://example.com/show",
+        "https://example.com/also",
+    ]
 
 
 def test_parse_rundown_keeps_hand_edited_script():
@@ -480,12 +520,82 @@ def test_missing_api_key_raises_clear_error(monkeypatch):
     monkeypatch.delenv("BRIEF_WEEK_API_KEY", raising=False)
     monkeypatch.delenv("BRIEF_WEEK_MODEL", raising=False)
     try:
-        resolve_model(heuristic=False)
+        resolve_model(heuristic=False, preflight=False)
         raised = False
     except SystemExit as exc:
         raised = True
         assert "API key" in str(exc) or "api key" in str(exc).lower()
     assert raised
+
+
+def test_api_auth_reminder_mentions_renew_and_heuristic():
+    from brief_week import api_auth_reminder
+
+    text = api_auth_reminder("anthropic", detail="invalid x-api-key")
+    assert "ANTHROPIC_API_KEY" in text
+    assert "--heuristic" in text
+    assert "invalid x-api-key" in text
+
+
+def test_is_api_auth_failure_detects_401_and_invalid_key_body():
+    from brief_week import is_api_auth_failure
+
+    assert is_api_auth_failure(401, "")
+    assert is_api_auth_failure(403, "")
+    assert is_api_auth_failure(
+        400,
+        '{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}',
+    )
+    assert not is_api_auth_failure(500, "internal error")
+
+
+def test_preflight_api_auth_raises_renew_reminder_on_401(monkeypatch):
+    import types
+
+    from brief_week import ApiAuthError, preflight_api_auth
+
+    class FakeResponse:
+        status_code = 401
+        text = '{"type":"error","error":{"message":"invalid x-api-key"}}'
+
+    fake_requests = types.SimpleNamespace(get=lambda *a, **k: FakeResponse())
+    monkeypatch.setitem(__import__("sys").modules, "requests", fake_requests)
+
+    try:
+        preflight_api_auth("sk-bad", provider="anthropic")
+        raised = False
+        message = ""
+    except ApiAuthError as exc:
+        raised = True
+        message = str(exc)
+    assert raised
+    assert "Renew or replace ANTHROPIC_API_KEY" in message
+    assert "--heuristic" in message
+
+
+def test_resolve_model_preflight_blocks_expired_key(monkeypatch):
+    import brief_week
+    from brief_week import ApiAuthError, resolve_model
+
+    monkeypatch.setattr(brief_week, "_load_env_file", lambda: None)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-bad")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("BRIEF_WEEK_API_KEY", raising=False)
+    monkeypatch.delenv("BRIEF_WEEK_MODEL", raising=False)
+
+    def boom(_key, *, provider):
+        raise ApiAuthError(brief_week.api_auth_reminder(provider, detail="invalid"))
+
+    monkeypatch.setattr(brief_week, "preflight_api_auth", boom)
+    try:
+        resolve_model(heuristic=False, preflight=True)
+        raised = False
+        message = ""
+    except ApiAuthError as exc:
+        raised = True
+        message = str(exc)
+    assert raised
+    assert "ANTHROPIC_API_KEY" in message
 
 
 def test_extract_anthropic_text_joins_text_blocks_only():

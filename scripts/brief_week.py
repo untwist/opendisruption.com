@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,6 +14,7 @@ from urllib.parse import parse_qs, quote, unquote_plus, urlparse, urlunparse
 from bs4 import BeautifulSoup
 
 from open_links_in_chrome import parse_category_line
+from presenter_templates import section_intro_script, thank_you_script
 
 GetBody = Callable[[str], str]
 
@@ -352,7 +354,7 @@ def parse_brief_items(content: str) -> list[BriefItem]:
             last_item_index = None
             continue
 
-        if not stripped or stripped.lower() in ("xx", "---"):
+        if not stripped or stripped.lower() in ("xx", "---", "<<also>>"):
             continue
 
         if stripped.startswith('"') and stripped.endswith('"') and len(stripped) > 2:
@@ -403,7 +405,7 @@ class RundownRecord:
     """One speaker-note record from a rundown markdown file."""
 
     id: str
-    kind: str  # "section" | "link"
+    kind: str  # "section" | "link" | "thankyou"
     section: str | None
     url: str
     headline: str
@@ -420,8 +422,56 @@ def urls_match_for_presenter(a: str, b: str) -> bool:
     return strip_tracking_params(a) == strip_tracking_params(b)
 
 
-def render_rundown(briefs: list[BriefResult], *, date_str: str) -> str:
+def section_anchor_id(section: str) -> str:
+    """Stable rundown/presenter id for a section title card."""
+    return f"section-{re.sub(r'[^a-zA-Z0-9]+', '-', section).strip('-').lower()}"
+
+
+def _join_script_parts(parts: list[str]) -> str:
+    if len(parts) == 1:
+        return parts[0].strip()
+    return "\n".join(parts).strip()
+
+
+def _collect_block_script(lines: list[str], start: int) -> tuple[str, int]:
+    """Collect non-meta body lines until the next ## heading."""
+    script_parts: list[str] = []
+    i = start
+    while i < len(lines) and not lines[i].startswith("## "):
+        row = lines[i].strip()
+        if row:
+            script_parts.append(row)
+        i += 1
+    return _join_script_parts(script_parts), i
+
+
+def section_scripts_from_rundown(markdown: str) -> dict[str, str]:
+    """Map section display names to hand-edited (or templated) intro scripts."""
+    return {
+        record.section: record.script
+        for record in parse_rundown(markdown)
+        if record.kind == "section" and record.section and record.script
+    }
+
+
+def thank_you_script_from_rundown(markdown: str) -> str | None:
+    """Return the Thank You script from a rundown, if present."""
+    for record in parse_rundown(markdown):
+        if record.kind == "thankyou" and record.script:
+            return record.script
+    return None
+
+
+def render_rundown(
+    briefs: list[BriefResult],
+    *,
+    date_str: str,
+    section_scripts: dict[str, str] | None = None,
+    thank_you_script_text: str | None = None,
+    also_from: int | None = None,
+) -> str:
     """Render ordered briefs into presenter-loadable rundown markdown."""
+    scripts = section_scripts or {}
     lines: list[str] = [
         "# Open Disruption — News Hour Rundown",
         f"**Date:** {date_str}",
@@ -430,11 +480,22 @@ def render_rundown(briefs: list[BriefResult], *, date_str: str) -> str:
         "",
     ]
     current_section: str | None = None
-    for brief in briefs:
+    also_written = False
+    for index, brief in enumerate(briefs):
+        if also_from is not None and not also_written and index >= also_from:
+            lines.append("## [also] Also this week {#also-this-week}")
+            lines.append("")
+            lines.append("*In the pile, not covered live*")
+            lines.append("")
+            current_section = None
+            also_written = True
         section = brief.section or "OTHER"
         if section != current_section:
-            section_id = f"section-{re.sub(r'[^a-zA-Z0-9]+', '-', section).strip('-').lower()}"
+            section_id = section_anchor_id(section)
             lines.append(f"## [section] {section} {{#{section_id}}}")
+            lines.append("")
+            intro = scripts.get(section) or section_intro_script(section)
+            lines.append(intro)
             lines.append("")
             current_section = section
 
@@ -455,6 +516,12 @@ def render_rundown(briefs: list[BriefResult], *, date_str: str) -> str:
             lines.append("_Search topic — open the Google tab; no spoken script._")
             lines.append("")
 
+    closer = thank_you_script_text if thank_you_script_text is not None else thank_you_script()
+    lines.append("## [thankyou] Thank You {#thank-you}")
+    lines.append("")
+    lines.append(closer)
+    lines.append("")
+
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -469,22 +536,46 @@ def parse_rundown(markdown: str) -> list[RundownRecord]:
         section_match = re.match(r"^## \[section\]\s+(.+?)(?:\s+\{\#[^}]+\})?\s*$", line)
         if section_match:
             name = section_match.group(1).strip()
-            # Drop optional trailing {#id} already handled; name is clean
             name = re.sub(r"\s+\{\#[^}]+\}\s*$", "", name).strip()
             current_section = name
-            section_id = f"section-{re.sub(r'[^a-zA-Z0-9]+', '-', name).strip('-').lower()}"
+            section_id = section_anchor_id(name)
+            script, i = _collect_block_script(lines, i + 1)
             records.append(
                 RundownRecord(
                     id=section_id,
                     kind="section",
                     section=name,
                     url="",
-                    headline="",
-                    script="",
+                    headline=name,
+                    script=script,
                     status="section",
                 )
             )
+            continue
+
+        if re.match(r"^## \[also\]\s+", line):
             i += 1
+            continue
+
+        thank_match = re.match(
+            r"^## \[thankyou\]\s+(.+?)(?:\s+\{\#[^}]+\})?\s*$",
+            line,
+        )
+        if thank_match:
+            title = thank_match.group(1).strip()
+            title = re.sub(r"\s+\{\#[^}]+\}\s*$", "", title).strip() or "Thank You"
+            script, i = _collect_block_script(lines, i + 1)
+            records.append(
+                RundownRecord(
+                    id="thank-you",
+                    kind="thankyou",
+                    section=None,
+                    url="",
+                    headline=title,
+                    script=script,
+                    status="thankyou",
+                )
+            )
             continue
 
         link_match = re.match(r"^## \[link\]\s+(\S+)\s*$", line)
@@ -515,9 +606,7 @@ def parse_rundown(markdown: str) -> list[RundownRecord]:
                     section=current_section,
                     url=url,
                     headline=headline,
-                    script=" ".join(script_parts).strip()
-                    if len(script_parts) == 1
-                    else "\n".join(script_parts).strip(),
+                    script=_join_script_parts(script_parts),
                     status=status,
                 )
             )
@@ -895,10 +984,96 @@ def _load_env_file() -> None:
             os.environ[key] = value
 
 
+class ApiAuthError(RuntimeError):
+    """API key missing, expired, or rejected (401/403)."""
+
+
+def api_auth_reminder(provider: str, *, detail: str = "") -> str:
+    """Human reminder when the briefing API key needs renewing."""
+    key_name = (
+        "ANTHROPIC_API_KEY"
+        if provider == "anthropic"
+        else "OPENAI_API_KEY (or BRIEF_WEEK_API_KEY)"
+    )
+    lines = [
+        f"{provider.title()} API authentication failed.",
+        f"Renew or replace {key_name} in the repo .env, then resume with:",
+        "  python scripts/week.py --input RAW_LINKS/<date>",
+        "Or continue offline tonight:",
+        "  python scripts/week.py --input RAW_LINKS/<date> --heuristic",
+    ]
+    if detail:
+        lines.append(f"Detail: {detail}")
+    return "\n".join(lines)
+
+
+def is_api_auth_failure(status_code: int, body: str = "") -> bool:
+    """True for HTTP auth failures or common invalid-key payloads."""
+    if status_code in {401, 403}:
+        return True
+    lower = (body or "").lower()
+    return any(
+        needle in lower
+        for needle in (
+            "invalid x-api-key",
+            "invalid_api_key",
+            "authentication_error",
+            "incorrect api key",
+            "invalid api key",
+        )
+    )
+
+
+def detect_brief_provider() -> str:
+    """Which provider resolve_model will use (anthropic | openai)."""
+    import os
+
+    _load_env_file()
+    if os.environ.get("ANTHROPIC_API_KEY") and not os.environ.get("OPENAI_API_KEY"):
+        return "anthropic"
+    return "openai"
+
+
+def preflight_api_auth(api_key: str, *, provider: str) -> None:
+    """
+    Cheap authenticated request before briefing so an expired key fails fast
+    with a renew reminder instead of mid-run after fetches.
+    """
+    import requests
+
+    if provider == "anthropic":
+        response = requests.get(
+            "https://api.anthropic.com/v1/models",
+            headers={
+                "x-api-key": api_key,
+                "anthropic-version": "2023-06-01",
+            },
+            timeout=30,
+        )
+    else:
+        response = requests.get(
+            "https://api.openai.com/v1/models",
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=30,
+        )
+    body = (response.text or "").strip()
+    if is_api_auth_failure(response.status_code, body):
+        raise ApiAuthError(
+            api_auth_reminder(provider, detail=body[:240] or f"HTTP {response.status_code}")
+        )
+    if not response.ok:
+        # Non-auth outage: still warn, but do not claim the key needs renewing.
+        raise RuntimeError(
+            f"{provider.title()} API preflight failed "
+            f"(HTTP {response.status_code}): {body[:240]}"
+        )
+
+
 def resolve_model(
     *,
     heuristic: bool = False,
     usage: UsageTracker | None = None,
+    preflight: bool = True,
 ) -> ModelFn:
     """Return a model function, or exit with a clear message if no API key."""
     import os
@@ -919,7 +1094,11 @@ def resolve_model(
             "BRIEF_WEEK_API_KEY, or pass --heuristic for offline drafts from fetched text."
         )
 
-    if os.environ.get("ANTHROPIC_API_KEY") and not os.environ.get("OPENAI_API_KEY"):
+    provider = detect_brief_provider()
+    if preflight:
+        preflight_api_auth(api_key, provider=provider)
+
+    if provider == "anthropic":
         return _make_anthropic_model(api_key, usage=usage)
     return _make_openai_model(api_key, usage=usage)
 
@@ -961,6 +1140,11 @@ def _make_openai_model(
             },
             timeout=60,
         )
+        body = (response.text or "").strip()
+        if is_api_auth_failure(response.status_code, body):
+            raise ApiAuthError(
+                api_auth_reminder("openai", detail=body[:240] or f"HTTP {response.status_code}")
+            )
         response.raise_for_status()
         payload = response.json()
         if usage is not None:
@@ -1004,6 +1188,13 @@ def _make_anthropic_model(
         )
         if not response.ok:
             detail = (response.text or "").strip()[:500]
+            if is_api_auth_failure(response.status_code, detail):
+                raise ApiAuthError(
+                    api_auth_reminder(
+                        "anthropic",
+                        detail=detail[:240] or f"HTTP {response.status_code}",
+                    )
+                )
             raise RuntimeError(
                 f"Anthropic API {response.status_code} for model {model_name!r}: {detail}"
             )
@@ -1573,7 +1764,11 @@ def main(argv: list[str] | None = None) -> int:
         )
     )
     usage = None if args.heuristic else UsageTracker(model=model_label)
-    model = resolve_model(heuristic=args.heuristic, usage=usage)
+    try:
+        model = resolve_model(heuristic=args.heuristic, usage=usage)
+    except ApiAuthError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     if args.verbose:
         print(f"Date: {date_str}")
         print(f"RAW_LINKS: {raw_path}")
@@ -1622,20 +1817,24 @@ def main(argv: list[str] | None = None) -> int:
         raw_for_build = raw_content
 
     # Playwright is only used for the unread re-fetch pass (prompt or --browser).
-    with PlaywrightSession() as browser_session:
-        packs, briefs = build_week_briefs(
-            raw_for_build,
-            get_body=http_get_body,
-            model=model,
-            browser=args.browser,
-            read_page=browser_session.get_body,
-            log=log,
-            cache_file=cache_file,
-            brief_cache_file=briefs_cache_file,
-            refresh_fetch=args.refresh_fetch,
-            refresh_briefs=args.refresh_briefs,
-            seed_briefs=seed_briefs,
-        )
+    try:
+        with PlaywrightSession() as browser_session:
+            packs, briefs = build_week_briefs(
+                raw_for_build,
+                get_body=http_get_body,
+                model=model,
+                browser=args.browser,
+                read_page=browser_session.get_body,
+                log=log,
+                cache_file=cache_file,
+                brief_cache_file=briefs_cache_file,
+                refresh_fetch=args.refresh_fetch,
+                refresh_briefs=args.refresh_briefs,
+                seed_briefs=seed_briefs,
+            )
+    except ApiAuthError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
 
     rundown_path, headlines_path = write_drafts(
         briefs, weekly_dir=weekly_dir, date_str=date_str

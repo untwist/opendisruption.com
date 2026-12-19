@@ -25,7 +25,7 @@ from smart_url_formatter import (
 )
 
 # Import original functions
-from format_urls import extract_urls_from_section
+from format_urls import extract_show_and_also_urls_from_weekly, extract_urls_from_section
 
 
 def parse_args():
@@ -162,57 +162,67 @@ def process_with_original_formatter(input_file: Path, dry_run: bool = False):
         return False
 
 
+def build_formatted_links_section(show_urls: list, also_urls: list) -> str:
+    """Build Links from Office Hours plus optional Also this week with smart titles."""
+    show_formatted = format_urls_to_markdown_smart(show_urls)
+    section = f"""## Links from Office Hours
+*Presented in the order they were discussed during the episode*
+
+{show_formatted}"""
+    if also_urls:
+        also_formatted = format_urls_to_markdown_smart(also_urls)
+        section += f"""
+
+## Also this week
+*In the pile, not covered live*
+
+{also_formatted}"""
+    return section
+
+
+def replace_office_hours_sections(content: str, new_section: str) -> str:
+    """Replace Links from Office Hours through Also this week with new_section."""
+    lines = content.split("\n")
+    new_lines = []
+    skip_until_archive = False
+
+    for line in lines:
+        if line.startswith("## Links from Office Hours"):
+            skip_until_archive = True
+            new_lines.append(new_section)
+            continue
+        if skip_until_archive:
+            if line.startswith("## Archive"):
+                skip_until_archive = False
+                new_lines.append(line)
+            continue
+        new_lines.append(line)
+
+    return "\n".join(new_lines)
+
+
 def process_with_smart_formatter(input_file: Path, urls: list, dry_run: bool = False):
     """Process using smart metadata extraction for all URLs."""
     print("🧠 Step 1: Smart formatting URLs with metadata extraction...")
 
+    content = input_file.read_text(encoding="utf-8")
+    show_urls, also_urls = extract_show_and_also_urls_from_weekly(content)
+    if not show_urls and not also_urls:
+        show_urls = urls
+
     if dry_run:
         print("🔍 DRY RUN - Showing smart titles:")
-        for i, url in enumerate(urls[:5], 1):
+        for i, url in enumerate((show_urls + also_urls)[:5], 1):
             title = generate_smart_title_for_url(url)
             print(f"   {i}. {title}")
-        if len(urls) > 5:
-            print(f"   ... and {len(urls) - 5} more")
+        total = len(show_urls) + len(also_urls)
+        if total > 5:
+            print(f"   ... and {total - 5} more")
         return True
 
-    # Use smart formatter
-    formatted_links = format_urls_to_markdown_smart(urls)
-
-    # Replace the content in the file
     print("🔄 Replacing content...")
-    content = input_file.read_text(encoding="utf-8")
-
-    # Create the new section
-    new_section = f"""## Links from Office Hours
-*Presented in the order they were discussed during the episode*
-
-{formatted_links}"""
-
-    # Replace the old content with the new formatted section
-    lines = content.split("\n")
-    new_lines = []
-    in_old_section = False
-    skip_until_archive = False
-    replaced_section = False
-
-    for line in lines:
-        if line.startswith("## Links from Office Hours"):
-            in_old_section = True
-            skip_until_archive = True
-            new_lines.append(new_section)
-            replaced_section = True
-            continue
-        elif line.startswith("## Archive") and skip_until_archive:
-            skip_until_archive = False
-            new_lines.append(line)
-            continue
-        elif skip_until_archive:
-            continue
-        else:
-            new_lines.append(line)
-
-    # Write the updated content
-    updated_content = "\n".join(new_lines)
+    new_section = build_formatted_links_section(show_urls, also_urls)
+    updated_content = replace_office_hours_sections(content, new_section)
     input_file.write_text(updated_content, encoding="utf-8")
     print("✅ Smart formatting complete")
 
@@ -243,60 +253,31 @@ def process_with_hybrid_approach(input_file: Path, urls: list, dry_run: bool = F
     Preserves original URL order (no reordering by smart vs fast)."""
     print("🔄 Step 1: Hybrid formatting URLs (preserving order)...")
 
-    smart_count = sum(1 for url in urls if should_extract_metadata(url))
-    fast_count = len(urls) - smart_count
+    content = input_file.read_text(encoding="utf-8")
+    show_urls, also_urls = extract_show_and_also_urls_from_weekly(content)
+    if not show_urls and not also_urls:
+        show_urls = urls
+    all_urls = show_urls + also_urls
+
+    smart_count = sum(1 for url in all_urls if should_extract_metadata(url))
+    fast_count = len(all_urls) - smart_count
     print(
         f"📊 Analysis: {smart_count} URLs will use smart extraction, {fast_count} will use fast formatting"
     )
 
     if dry_run:
         print("🔍 DRY RUN - Showing hybrid approach (in original order):")
-        for i, url in enumerate(urls[:5], 1):
+        for i, url in enumerate(all_urls[:5], 1):
             kind = "smart" if should_extract_metadata(url) else "fast"
             title = generate_smart_title_for_url(url)
             print(f"   {i}. [{kind}] {title}")
-        if len(urls) > 5:
-            print(f"   ... and {len(urls) - 5} more")
+        if len(all_urls) > 5:
+            print(f"   ... and {len(all_urls) - 5} more")
         return True
 
-    # Process all URLs in original order; format_urls_to_markdown_smart decides
-    # per-URL whether to extract metadata (smart) or use fallback (fast).
-    all_formatted = format_urls_to_markdown_smart(urls)
-
-    # Replace content in file
     print("🔄 Replacing content...")
-    content = input_file.read_text(encoding="utf-8")
-
-    new_section = f"""## Links from Office Hours
-*Presented in the order they were discussed during the episode*
-
-{all_formatted}"""
-
-    # Replace the old content
-    lines = content.split("\n")
-    new_lines = []
-    in_old_section = False
-    skip_until_archive = False
-    replaced_section = False
-
-    for line in lines:
-        if line.startswith("## Links from Office Hours"):
-            in_old_section = True
-            skip_until_archive = True
-            new_lines.append(new_section)
-            replaced_section = True
-            continue
-        elif line.startswith("## Archive") and skip_until_archive:
-            skip_until_archive = False
-            new_lines.append(line)
-            continue
-        elif skip_until_archive:
-            continue
-        else:
-            new_lines.append(line)
-
-    # Write the updated content
-    updated_content = "\n".join(new_lines)
+    new_section = build_formatted_links_section(show_urls, also_urls)
+    updated_content = replace_office_hours_sections(content, new_section)
     input_file.write_text(updated_content, encoding="utf-8")
     print("✅ Hybrid formatting complete")
 

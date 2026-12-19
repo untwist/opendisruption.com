@@ -6,21 +6,34 @@ This directory contains automation scripts for creating and managing weekly AI n
 
 ### One weekly command (recommended)
 
-Copy your Google Keep note, then from the repo root:
+Copy your Google Keep note (section tags + URLs only — **do not** put `<<ALSO>>` in Keep),
+then from the repo root:
 
 ```bash
 python scripts/week.py
 ```
 
-That writes `RAW_LINKS/YYYY-MM-DD` from the clipboard, converts to weekly markdown,
-runs smart formatting (`--smart-only`), and opens Chrome with `--delay 3 8`.
+That one command:
+
+1. Writes `RAW_LINKS/YYYY-MM-DD` from the clipboard
+2. Drafts the news-hour rundown (`brief_week.py --verbose`, so fetch/brief progress prints)
+3. Picks 70–90 live SHOW links when the pile is larger, keeps smaller piles all SHOW, sorts within each section, backups `.full` / `.show` (`order_week.py`)
+4. Builds `weekly-links/YYYY-MM-DD-presenter.json` for Presenter View (`build_presenter.py`)
+5. Builds the weekly page and HTML (`raw_links_to_weekly` + hybrid `--smart-only`)
+6. Opens Chrome for SHOW links only (`--until-also --delay 3 8`)
+
+`<<ALSO>>` is written into RAW_LINKS by the order step. Keep stays the full unsorted pile.
 
 ```bash
 python scripts/week.py --date 2026-11-05   # override date
 python scripts/week.py --no-chrome        # site files only
-python scripts/week.py --dry-run          # preview counts and paths
+python scripts/week.py --dry-run          # preview counts, paths, and steps
 python scripts/week.py --force            # overwrite existing RAW_LINKS file
 python scripts/week.py --input RAW_LINKS/2026-11-05   # skip clipboard; rerun pipeline
+python scripts/week.py --review           # pause after sort to skim order.md
+python scripts/week.py --refresh-order    # re-triage even if <<ALSO>> already exists
+python scripts/week.py --heuristic        # offline brief + order (no LLM)
+python scripts/week.py --presenter        # also open Presenter View after the pipeline
 ```
 
 Add the YouTube URL in the generated `weekly-links/YYYY-MM-DD-links.md` when you have it
@@ -84,11 +97,51 @@ python scripts/workflow.py --input weekly-links/2025-01-29-links.md
 ### 📋 RAW_LINKS Workflow (Office Hours)
 
 
-| Script                    | Purpose                                                                      | When to Use                                        |
-| ------------------------- | ---------------------------------------------------------------------------- | -------------------------------------------------- |
-| `week.py`                 | **One weekly command** — clipboard → RAW_LINKS → smart format → Chrome       | **Recommended weekly ritual**                      |
-| `open_links_in_chrome.py` | Open all RAW_LINKS URLs in Chrome tabs; search terms open as Google searches | Before office hours — open links for presentation  |
-| `raw_links_to_weekly.py`  | Convert RAW_LINKS to weekly-links markdown format                            | After compiling links — feed into website pipeline |
+| Script                    | Purpose                                                                                          | When to Use                                        |
+| ------------------------- | ------------------------------------------------------------------------------------------------ | -------------------------------------------------- |
+| `week.py`                 | **One weekly command** — clipboard → brief → SHOW/ALSO sort → presenter.json → weekly page → Chrome | **Recommended weekly ritual**                   |
+| `brief_week.py`           | Fetch links and draft rundown / headlines                                                        | Called by `week.py`; use alone to refresh scripts  |
+| `order_week.py`           | Backup `.full`, 70–90 SHOW cut for large piles, within-section sort, rewrite RAW_LINKS + rundown, write `order.md` | Called by `week.py` after the rundown exists       |
+| `build_presenter.py`      | Build `weekly-links/YYYY-MM-DD-presenter.json` for the Presenter extension                       | Called by `week.py`; re-run after rundown edits    |
+| `open_links_in_chrome.py` | Open RAW_LINKS URLs in Chrome; `--until-also` opens SHOW only                                    | Before office hours — open links for presentation  |
+| `raw_links_to_weekly.py`  | Convert RAW_LINKS to weekly-links markdown format                                                | After compiling links — feed into website pipeline |
+
+
+### Office Hours Presenter View
+
+Teleprompter companion for the SHOW Chrome window. Speaking copy comes from the rundown
+(including templated section + Thank You intros). The Chrome extension itself is **private**
+and lives in a separate repo: [untwist/office-hours-presenter](https://github.com/untwist/office-hours-presenter)
+(not shipped in this public site repo).
+
+**One-time install**
+
+1. Clone the private extension repo somewhere outside this project, e.g.:
+
+```bash
+cd ~/Documents/AI\ DEVELOPMENT
+git clone git@github.com:untwist/office-hours-presenter.git
+```
+
+2. Chrome → `chrome://extensions` → enable **Developer mode**
+3. **Load unpacked** → select the cloned `office-hours-presenter/` folder
+4. Copy the extension **ID** into a gitignored file at this repo root:
+
+```bash
+echo 'YOUR_EXTENSION_ID' > .presenter-extension-id
+```
+
+**Show day**
+
+1. Run `python scripts/week.py` (writes `*-presenter.json` and opens SHOW tabs)
+2. Click the extension icon (or `week.py --presenter`) to open **Presenter**
+3. **Load file…** → `weekly-links/YYYY-MM-DD-presenter.json` (grant write access so Save works)
+4. **Capture Show** — binds the deck to tab IDs in the audience Chrome window
+5. Share only the Show window in Zoom; keep Presenter on a side display
+6. Drive with Previous / Next / jump dropdown, or Cmd+Option+arrows in Chrome (Presenter follows)
+7. Edit speaking copy or drag-reorder the deck → **Save** writes back to `presenter.json`
+
+Rabbit-hole tabs opened mid-show are ignored by Prev/Next. Missing deck tabs reopen their URL as a failsafe.
 
 
 
@@ -178,10 +231,11 @@ If you compile links in `RAW_LINKS/YYYY-MM-DD` during the week, use these script
 - **Category headers** (legacy): `HEADLINES:`, `GRAPHICS:`, `LLMs:`, `AGENTS:`, `CODING:`, `OTHER:`, `LABOR:`
 - **Direct URLs**: `https://x.com/...`, `https://arxiv.org/...`, etc.
 - **Search topics** (in double quotes): `"Qwen3 max thinking"` — opens as Google search
+- **`<<ALSO>>`**: do **not** type this in Google Keep. `order_week.py` (via `week.py`) inserts it after triage so SHOW links sit above the marker and ALSO links below. A large pile keeps 70–90 live SHOW links; a pile of 90 or fewer stays all SHOW. Chrome with `--until-also` opens only SHOW.
 
 ### Section slides (`SLIDES/`)
 
-Before each non-empty section, `open_links_in_chrome.py` opens a matching PNG from local `SLIDES/` as a Chrome tab (`file://`). Matching is case-insensitive: the filename (without `.png`) must start with the tag name, ignoring spaces and punctuation — e.g. `<LLMs>` → `LLMs and Models.png`, `<OTHER>` → `Other Stuff.png`. Drop a new PNG named after a tag (e.g. `Claw.png` for `<CLAW>`) to cover that section. `SLIDES/` is gitignored and stays on this machine only.
+Before each non-empty section, `open_links_in_chrome.py` opens a matching PNG from local `SLIDES/` as a Chrome tab (`file://`). Matching is case-insensitive: the filename (without `.png`) must start with the tag name, ignoring spaces and punctuation — e.g. `<LLMs>` → `LLMs and Models.png`, `<OTHER>` → `Other Stuff.png`. Drop a new PNG named after a tag (e.g. `Claw.png` for `<CLAW>`) to cover that section. A full open (no `--category`) finishes with `Thank You.png` as the last tab. `--no-slides` and a category filter skip that closer. `SLIDES/` is gitignored and stays on this machine only.
 
 
 
@@ -211,24 +265,32 @@ python scripts/open_links_in_chrome.py RAW_LINKS/2026-01-29 --delay 3 8
 
 ### Feed RAW_LINKS into Website Pipeline
 
-**Recommended:** copy the Keep note, then run one command:
+**Recommended:** copy the Keep note (sections + URLs; no `<<ALSO>>`), then run one command:
 
 ```bash
 python scripts/week.py --date 2026-01-29
 ```
 
+That briefs, triages SHOW/ALSO, sorts, builds the page, and opens Chrome. Prefer
+`python scripts/week.py --input RAW_LINKS/2026-01-29` when RAW_LINKS is already saved
+so the clipboard cannot overwrite a sorted file.
+
 **Manual steps** (still valid; see also [`ARCHIVE.md`](ARCHIVE.md)):
 
 ```bash
-# 1. Convert RAW_LINKS to weekly-links markdown (URLs only; search terms excluded)
+# 1. Brief + order (or let week.py do both)
+python scripts/brief_week.py --input RAW_LINKS/2026-01-29
+python scripts/order_week.py --input RAW_LINKS/2026-01-29
+
+# 2. Convert RAW_LINKS to weekly-links markdown (URLs only; search terms excluded)
 python scripts/raw_links_to_weekly.py --input RAW_LINKS/2026-01-29
 
-# 2. Add YouTube URL to the generated file (edit weekly-links/2026-01-29-links.md)
+# 3. Add YouTube URL to the generated file (edit weekly-links/2026-01-29-links.md)
 
-# 3. Run hybrid workflow to format URLs and generate HTML
+# 4. Run hybrid workflow to format URLs and generate HTML
 python scripts/hybrid_workflow.py --input weekly-links/2026-01-29-links.md --smart-only
 
-# 4. Review and commit
+# 5. Review and commit
 git add . && git commit -m "Add weekly links for January 29" && git push
 ```
 
@@ -239,7 +301,7 @@ git add . && git commit -m "Add weekly links for January 29" && git push
 - **Search terms** (in double quotes) are opened as Google searches in Chrome but excluded from the website output. Topics to research are printed when running `raw_links_to_weekly.py`.
 - **Section slides** are Chrome-only presentation tabs from local `SLIDES/`; they are never written into weekly-links.
 - **Date inference**: If `--date` is omitted, the date is inferred from the filename (e.g. `RAW_LINKS/2026-01-29` → `2026-01-29`).
-- **Link order**: The hybrid workflow preserves the order of URLs from your markdown (and from RAW_LINKS when you use `raw_links_to_weekly.py` first). To fix missing or out-of-order links, regenerate from RAW: run `raw_links_to_weekly.py` then `hybrid_workflow.py` so the pipeline uses RAW_LINKS as the source of truth.
+- **Link order**: After `order_week.py`, RAW_LINKS is the source of truth (SHOW above `<<ALSO>>`, ALSO below, story order within each section). The hybrid workflow preserves that URL order. Re-run with `week.py --input … --refresh-order` to reshuffle; without `--refresh-order`, an existing triage is left alone.
 
 
 
@@ -375,7 +437,7 @@ python scripts/markdown_to_html.py --input weekly-links/2025-10-23-links.md
 
 ### open_links_in_chrome.py
 
-Opens RAW_LINKS URLs in Google Chrome. Search terms (in double quotes) open as Google searches. Before each non-empty section, opens a matching local PNG from `SLIDES/` as a title-card tab.
+Opens RAW_LINKS URLs in Google Chrome. Search terms (in double quotes) open as Google searches. Before each non-empty section, opens a matching local PNG from `SLIDES/` as a title-card tab. A full open ends with `SLIDES/Thank You.png`.
 
 **Basic Usage:**
 

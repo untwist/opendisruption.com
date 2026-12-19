@@ -18,3 +18,6 @@ wheels/
 
 # Local office-hours section slides (not published)
 SLIDES/
+
+# Unpacked Chrome extension id for week.py --presenter
+.presenter-extension-id

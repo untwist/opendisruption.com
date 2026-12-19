@@ -5,6 +5,7 @@ Open RAW_LINKS in Google Chrome
 Parses RAW_LINKS format and opens each URL in a new Chrome tab.
 Search terms (in double quotes) are opened as Google searches.
 Section tags insert a matching SLIDES PNG before that section's links.
+A full open (no --category) ends with SLIDES/Thank You.png.
 
 Usage:
     python open_links_in_chrome.py RAW_LINKS/2026-01-29
@@ -28,6 +29,19 @@ from urllib.parse import quote
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SLIDES_DIR = REPO_ROOT / "SLIDES"
+THANK_YOU_SLIDE = "Thank You"
+ALSO_SENTINEL = "<<ALSO>>"
+
+
+def content_until_also(content: str) -> str:
+    """Return RAW_LINKS content before <<ALSO>>, or the full content if absent."""
+    lines = content.splitlines(keepends=True)
+    kept: list[str] = []
+    for line in lines:
+        if line.strip() == ALSO_SENTINEL:
+            break
+        kept.append(line)
+    return "".join(kept)
 
 # Colon-style headers recognized in older RAW_LINKS files (case-insensitive)
 COLON_CATEGORIES = {
@@ -96,6 +110,39 @@ def find_slide_for_category(category: str, slides_dir: Path) -> Path | None:
     # accidental prefix match if multiple files share a prefix.
     matches.sort(key=lambda p: (len(normalize_name(p.stem)), p.name.lower()))
     return matches[0]
+
+
+def thank_you_slide_uri(slides_dir: Path) -> str | None:
+    """file:// URI for the Thank You slide, or None if that PNG is missing."""
+    slide_path = find_slide_for_category(THANK_YOU_SLIDE, slides_dir)
+    if slide_path is None:
+        return None
+    return slide_path.resolve().as_uri()
+
+
+def with_thank_you_slide(
+    items: list[tuple[str, str]],
+    *,
+    include_slides: bool,
+    category_filter: str | None,
+    slides_dir: Path,
+) -> list[tuple[str, str]]:
+    """Append the Thank You slide after a full office-hours open.
+
+    A single --category filter stays a section preview, and --no-slides
+    skips this closer along with the section title cards.
+    """
+    if not include_slides or category_filter:
+        return items
+    uri = thank_you_slide_uri(slides_dir)
+    if uri is None:
+        print(
+            f"  Warning: no Thank You slide found in {slides_dir.name}/ "
+            f"(expected a PNG whose name starts with {THANK_YOU_SLIDE!r})",
+            file=sys.stderr,
+        )
+        return items
+    return [*items, (uri, "slide")]
 
 
 def parse_category_line(line: str) -> tuple[str | None, bool]:
@@ -282,6 +329,11 @@ def main():
         help="Skip section title slides from SLIDES/",
     )
     parser.add_argument(
+        "--until-also",
+        action="store_true",
+        help="Only open links before the <<ALSO>> sentinel (show set for office hours)",
+    )
+    parser.add_argument(
         "--delay",
         nargs="+",
         type=float,
@@ -296,10 +348,18 @@ def main():
         sys.exit(1)
 
     content = args.input.read_text(encoding="utf-8")
+    if args.until_also:
+        content = content_until_also(content)
     items, search_topics = parse_raw_links_with_categories(
         content,
         category_filter=args.category,
         include_slides=not args.no_slides,
+        slides_dir=SLIDES_DIR,
+    )
+    items = with_thank_you_slide(
+        items,
+        include_slides=not args.no_slides,
+        category_filter=args.category,
         slides_dir=SLIDES_DIR,
     )
 
