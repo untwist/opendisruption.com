@@ -635,6 +635,7 @@ def rebrief_unread(
     *,
     read_page: GetBody,
     model: ModelFn,
+    log: Callable[[str], None] | None = None,
 ) -> tuple[list[SourcePack], list[BriefResult]]:
     """
     Browser fallback: re-fetch only unread packs, then brief those that become readable.
@@ -642,6 +643,9 @@ def rebrief_unread(
     Already-ok and search packs are left alone. Returns updated packs and only
     the new briefs produced for previously unread items.
     """
+    emit = log or (lambda _msg: None)
+    unread_total = sum(1 for pack in packs if pack.status == "unread")
+    unread_seen = 0
     updated: list[SourcePack] = []
     new_briefs: list[BriefResult] = []
 
@@ -650,6 +654,8 @@ def rebrief_unread(
             updated.append(pack)
             continue
 
+        unread_seen += 1
+        emit(f"[{unread_seen}/{unread_total}] BROWSER {pack.url}")
         item = BriefItem(
             section=pack.section,
             url=pack.url,
@@ -660,10 +666,12 @@ def rebrief_unread(
             body = read_page(pack.url)
         except Exception:
             updated.append(pack)
+            emit(f"[{unread_seen}/{unread_total}] BROWSER → unread")
             continue
 
         refreshed = _parse_article_body(item, body)
         updated.append(refreshed)
+        emit(f"[{unread_seen}/{unread_total}] BROWSER → {refreshed.status}")
         # Briefing happens in build_week_briefs after packs are finalized so
         # the brief cache can be consulted/invalidated once.
 
@@ -1388,7 +1396,9 @@ def build_week_briefs(
     ):
         emit(f"Browser pass for {unread_n} unread item(s)")
         reader = read_page or get_body
-        packs, _ = rebrief_unread(packs, read_page=reader, model=model)
+        packs, _ = rebrief_unread(
+            packs, read_page=reader, model=model, log=emit
+        )
         # Persist any rescued fetches for later runs.
         if cache_file is not None:
             save_fetch_cache(cache_file, packs)

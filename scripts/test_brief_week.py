@@ -830,6 +830,42 @@ https://example.com/two
     assert "example.com/one" in joined
 
 
+def test_build_week_briefs_verbose_logs_browser_pass_progress():
+    from brief_week import build_week_briefs
+
+    url = "https://example.com/blocked"
+    logs: list[str] = []
+
+    def read_page(_url: str) -> str:
+        return (
+            "<html><body><article><h1>Opened behind the wall</h1>"
+            "<p>Markets are repricing AI infrastructure after a weaker outlook, "
+            "and analysts say cloud spend may slow sooner than expected.</p>"
+            "<p>Extra paragraph so the unread guard treats this as readable.</p>"
+            "</article></body></html>"
+        )
+
+    packs, _briefs = build_week_briefs(
+        f"<HEADLINES>\n{url}\n",
+        get_body=lambda _u: "",
+        model=lambda _p: {
+            "status": "ok",
+            "headline": "Opened story about AI spend",
+            "script": SAMPLE_SCRIPT,
+        },
+        browser=True,
+        read_page=read_page,
+        interactive=False,
+        log=logs.append,
+    )
+    joined = "\n".join(logs)
+    assert packs[0].status == "ok"
+    assert "Browser pass" in joined
+    assert "BROWSER" in joined
+    assert url in joined
+    assert "1/1" in joined
+
+
 def test_decide_browser_pass_force_yes_skips_prompt():
     from brief_week import decide_browser_pass
 
