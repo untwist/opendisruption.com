@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Privacy Policy — Open Disruption</title>
+
+    <!-- Google Analytics -->
+    <script async src="https://www.googletagmanager.com/gtag/js?id=G-W5RHK6N572"></script>
+    <script>
+        window.dataLayer = window.dataLayer || [];
+        function gtag() { dataLayer.push(arguments); }
+        gtag('js', new Date());
+        gtag('config', 'G-W5RHK6N572');
+    </script>
+
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: white;
+            margin: 0;
+            padding: 0;
+            min-height: 100vh;
+            color: #333;
+        }
+
+        .site-header {
+            padding: 20px;
+            font-size: 16px;
+            color: #333;
+            font-weight: normal;
+        }
+
+        .site-header a {
+            color: #333;
+            text-decoration: none;
+        }
+
+        .site-header a:hover {
+            text-decoration: underline;
+        }
+
+        .content {
+            max-width: 640px;
+            margin: 0 auto;
+            padding: 20px 24px 60px;
+        }
+
+        h1 {
+            font-size: 2.2em;
+            font-weight: bold;
+            color: #C04A3B;
+            margin: 0 0 12px 0;
+        }
+
+        .updated {
+            font-size: 0.95em;
+            color: #666;
+            margin: 0 0 32px 0;
+        }
+
+        p {
+            font-size: 1.05em;
+            line-height: 1.6;
+            margin: 0 0 20px 0;
+        }
+
+        ul {
+            font-size: 1.05em;
+            line-height: 1.6;
+            margin: 0 0 20px 0;
+            padding-left: 1.4em;
+        }
+
+        li {
+            margin-bottom: 10px;
+        }
+
+        a {
+            color: #C04A3B;
+        }
+
+        a:hover {
+            color: #A03A2B;
+        }
+
+        @media (max-width: 768px) {
+            h1 {
+                font-size: 1.8em;
+            }
+        }
+    </style>
+    <script>
+        document.addEventListener('DOMContentLoaded', function () {
+            const links = document.querySelectorAll('a[href]');
+            links.forEach(link => {
+                const href = link.getAttribute('href');
+                if (href && (href.startsWith('http://') || href.startsWith('https://'))) {
+                    if (!link.hasAttribute('target')) {
+                        link.setAttribute('target', '_blank');
+                        link.setAttribute('rel', 'noopener noreferrer');
+                    }
+                }
+            });
+        });
+    </script>
+</head>
+
+<body>
+    <div class="site-header"><a href="/">Open Disruption</a></div>
+
+    <div class="content">
+        <h1>Privacy Policy</h1>
+        <p class="updated">Last updated: December 21, 2026</p>
+
+        <p>Open Disruption uses a small private tool, "Open Disruption uploader", to upload Todd Brous's own videos to
+            his own YouTube channel.</p>
+
+        <ul>
+            <li>The tool signs in only to Todd's own Google account and his own YouTube channel. It isn't offered to
+                anyone else.</li>
+            <li>It uses Google's YouTube Data API to upload videos and to set their titles, descriptions, captions,
+                thumbnails and playlists.</li>
+            <li>Its sign-in key is kept on Todd's own computer. It isn't sent to any other service.</li>
+            <li>It doesn't collect, store or share any data about viewers or other people.</li>
+        </ul>
+
+        <p>The tool's use of information received from Google APIs follows the <a
+                href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data
+                Policy</a>, including the Limited Use requirements.</p>
+
+        <p>Questions: contact Todd through <a href="https://www.linkedin.com/in/toddbrous/">LinkedIn</a>.</p>
+    </div>
+</body>
+
+</html>
